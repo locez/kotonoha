@@ -51,7 +51,7 @@ class MprisRuntimePort(Protocol):
 
     def set_lyrics_sources(self, sources: list[str]) -> None: ...
 
-    def set_player_lock(self, bus_name: str) -> None: ...
+    def set_player_policy(self, priority: Sequence[str], ignored: Sequence[str]) -> None: ...
 
     def set_cache_enabled(self, enabled: bool) -> None: ...
 
@@ -128,7 +128,7 @@ class RuntimeConfigApplier:
         self._mpris.set_lyrics_sources(current.lyrics_sources)
         self._cider.set_enabled("cider" in current.lyrics_sources)
         self._cider.set_token(current.cider_api_token)
-        self._mpris.set_player_lock(current.player_lock)
+        self._mpris.set_player_policy(current.player_priority, current.ignored_players)
         self._mpris.set_cache_enabled(current.cache_enabled)
         self._mpris.set_prefer_best(current.prefer_best_lyrics)
         self._mpris.set_fuzzy(current.fuzzy_match)

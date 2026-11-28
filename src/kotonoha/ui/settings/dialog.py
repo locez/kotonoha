@@ -8,6 +8,7 @@ from :mod:`kotonoha.strings`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 from PyQt6.QtCore import (
@@ -46,6 +47,7 @@ from ...app.intents import (
     DeleteTranslationApiKey,
     OpenCacheManagement,
     OpenTranslationCacheManagement,
+    RefreshMprisPlayers,
     RequestRestart,
     SaveTranslationApiKey,
 )
@@ -127,6 +129,7 @@ class SettingsDialog(ThemedSettingsDialog):
             self._widgets,
             on_clear_cache=self._request_clear_cache,
             on_manage_cache=self._request_manage_cache,
+            on_refresh_players=self._request_refresh_players,
             on_manage_translation_cache=self._request_manage_translation_cache,
             on_clear_translation_cache=self._request_clear_translation_cache,
             translator=self._translator,
@@ -286,7 +289,6 @@ class SettingsDialog(ThemedSettingsDialog):
             self._widgets.interlude_style,
             self._widgets.interlude_countdown,
             self._widgets.anchor,
-            self._widgets.player_combo,
         ):
             combo.set_popup_skin(skin)
 
@@ -441,6 +443,15 @@ class SettingsDialog(ThemedSettingsDialog):
         """Submit the request to clear cached API translations."""
         self.intent_requested.emit(ClearTranslationCache())
 
+    def _request_refresh_players(self) -> None:
+        """Submit a request to re-scan MPRIS players while Settings stays open."""
+        self.intent_requested.emit(RefreshMprisPlayers())
+
+    def set_players(self, players: Sequence[PlayerInfo]) -> None:
+        """Update discovered MPRIS players shown in the Sources tab."""
+        self._players = tuple(players)
+        self._page_builder.set_players(self._players)
+
     def done(self, a0: int) -> None:
         """Close child translation editors before tearing down the settings dialog."""
         self._page_builder.close_translation_editor()
@@ -457,6 +468,7 @@ class SettingsDialog(ThemedSettingsDialog):
             )
         accent_start, accent_end, accent_sweep = accent_data
         w.panel_opacity.set_value(w.opacity_active_key, w.opacity.value / 100.0)  # save the active slider
+        player_priority, ignored_players = self._page_builder.selected_player_policy()
         return replace(
             self.staged_config,
             ui_language=str(w.ui_language.currentData()),
@@ -508,7 +520,8 @@ class SettingsDialog(ThemedSettingsDialog):
             fuzzy_match=w.fuzzy_match.isChecked(),
             cache_enabled=w.cache_enabled.isChecked(),
             cider_api_token=w.cider_token.text().strip(),
-            player_lock=str(w.player_combo.currentData()),
+            player_priority=player_priority,
+            ignored_players=ignored_players,
         ).clamped()
 
     def _reset_current_page(self) -> None:

@@ -40,7 +40,8 @@ SETTINGS_PAGE_FIELDS: tuple[tuple[str, ...], ...] = (
     (
         "lyrics_sources",
         "display_sources",
-        "player_lock",
+        "player_priority",
+        "ignored_players",
         "prefer_best_lyrics",
         "fuzzy_match",
         "cache_enabled",

@@ -52,18 +52,12 @@ FONT_FALLBACKS = (
 # query instead of assuming a fixed distribution-specific family list.
 _TARGET_WRITING_SYSTEM = QFontDatabase.WritingSystem.SimplifiedChinese
 
-PLAYER_ROW_MAX_CHARS = 60
-
 # Slow enough to read while it moves; the hold is long enough to read an end.
 _SCROLL_INTERVAL_MS = 33
 
 _SCROLL_STEP_PX = 1
 
 _SCROLL_HOLD_TICKS = 45
-
-def elide_player_row(text: str) -> str:
-    """Keep a player summary compact enough for the settings combo box."""
-    return text if len(text) <= PLAYER_ROW_MAX_CHARS else text[: PLAYER_ROW_MAX_CHARS - 1] + "..."
 
 class RoundedTableView(QTableView):
     """A table whose corners are actually round.
@@ -432,7 +426,6 @@ __all__ = [
     "SettingsComboBox",
     "SettingsFontComboBox",
     "available_font_styles",
-    "elide_player_row",
     "no_tint_icon",
     "resolve_font_family",
 ]

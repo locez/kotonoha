@@ -228,11 +228,22 @@ STRINGS: dict[str, dict[str, str]] = {
         "ja": "任意。config.json に保存されます。Cider の認証が不要な場合は空欄にします。",
     },
     "set.player": {
-        "en": "MPRIS player", "zh-Hans": "MPRIS 播放器", "zh-Hant": "MPRIS 播放器", "ja": "MPRIS プレーヤー",
+        "en": "MPRIS players", "zh-Hans": "MPRIS 播放器", "zh-Hant": "MPRIS 播放器", "ja": "MPRIS プレーヤー",
     },
-    "player.auto": {"en": "Automatic", "zh-Hans": "自动选择", "zh-Hant": "自動選擇", "ja": "自動選択"},
-    "player.unavailable": {
-        "en": " (unavailable)", "zh-Hans": "（不可用）", "zh-Hant": "（無法使用）", "ja": "（利用不可）",
+    "player.offline": {
+        "en": " (not running)", "zh-Hans": "（未运行）", "zh-Hant": "（未執行）", "ja": "（未起動）",
+    },
+    "player.none_detected": {
+        "en": "No MPRIS players detected — start a player and click Refresh",
+        "zh-Hans": "未检测到 MPRIS 播放器 — 启动播放器后点击刷新",
+        "zh-Hant": "未偵測到 MPRIS 播放器 — 啟動播放器後點擊重新整理",
+        "ja": "MPRIS プレーヤーが見つかりません — 再生を開始して更新をクリックしてください",
+    },
+    "btn.refresh_players": {
+        "en": "Refresh", "zh-Hans": "刷新", "zh-Hant": "重新整理", "ja": "更新",
+    },
+    "btn.remove_player": {
+        "en": "Remove", "zh-Hans": "移除", "zh-Hant": "移除", "ja": "削除",
     },
     "player.status.playing": {"en": "Playing", "zh-Hans": "播放中", "zh-Hant": "播放中", "ja": "再生中"},
     "player.status.paused": {"en": "Paused", "zh-Hans": "已暂停", "zh-Hant": "已暫停", "ja": "一時停止"},
@@ -245,10 +256,14 @@ STRINGS: dict[str, dict[str, str]] = {
     "player.automatic": {"en": "Current", "zh-Hans": "当前", "zh-Hant": "目前", "ja": "現在"},
     "player.status.unknown": {"en": "Unknown", "zh-Hans": "未知", "zh-Hant": "未知", "ja": "不明"},
     "set.player_hint": {
-        "en": "Choose which detected MPRIS player supplies the lyrics.",
-        "zh-Hans": "选择提供歌词的 MPRIS 播放器。",
-        "zh-Hant": "選擇提供歌詞的 MPRIS 播放器。",
-        "ja": "歌詞を取得する MPRIS プレーヤーを選択します。",
+        "en": "Detected MPRIS players appear automatically. Drag to prioritize when multiple players "
+              "are active; uncheck to ignore a player. Unlisted players stay enabled below prioritized ones.",
+        "zh-Hans": "自动检测运行中的 MPRIS 播放器。多个播放器同时播放时按拖拽顺序优先；"
+                   "取消勾选可忽略该播放器。未列出的新播放器默认启用并排在最后。",
+        "zh-Hant": "自動偵測執行中的 MPRIS 播放器。多個播放器同時播放時依拖曳順序優先；"
+                   "取消勾選可忽略該播放器。未列出的新播放器預設啟用並排在最後。",
+        "ja": "検出された MPRIS プレーヤーが自動的に表示されます。複数再生時はドラッグ順で優先され、"
+              "チェックを外すと無視します。リスト外の新しいプレーヤーは既定で有効になり、優先項目の後に続きます。",
     },
     "src.amll": {"en": "AMLL TTML DB", "zh-Hans": "AMLL TTML DB", "zh-Hant": "AMLL TTML DB", "ja": "AMLL TTML DB"},
     "src.netease": {"en": "Netease", "zh-Hans": "网易云", "zh-Hant": "網易雲", "ja": "网易云"},

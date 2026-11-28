@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..players import normalize_player_id, normalize_player_policy
 from .schema import SETTINGS_CONFIG_FIELDS
 from .translation import (
     DEFAULT_TRANSLATION_PROMPT,
@@ -191,7 +192,10 @@ class Config:
     display_sources: list[str] = field(default_factory=lambda: list(DEFAULT_DISPLAY_SOURCES))
     # Kept out of repr output, but persisted with the rest of config.json.
     cider_api_token: str = field(default="", repr=False, kw_only=True)
-    player_lock: str = ""
+    # Ordered normalized MPRIS player IDs preferred when multiple players are active.
+    player_priority: list[str] = field(default_factory=list)
+    # Normalized MPRIS player IDs explicitly ignored by the user.
+    ignored_players: list[str] = field(default_factory=list)
     prefer_best_lyrics: bool = True  # query sources concurrently and pick the best-quality match
     fuzzy_match: bool = True          # salvage noisy browser titles (strip 【HD】/[歌詞]/channel tails)
     cache_enabled: bool = True
@@ -219,6 +223,7 @@ class Config:
 
     def clamped(self) -> Config:
         """Return a copy with values forced into sane ranges."""
+        player_priority, ignored_players = normalize_player_policy(self.player_priority, self.ignored_players)
         return Config(
             port=clamp_port(self.port),
             anchor_top=_clean_bool(self.anchor_top, True),
@@ -268,7 +273,8 @@ class Config:
             fx_intensity=_enum_or_default(self.fx_intensity, FxIntensity, FxIntensity.SUBTLE),
             lyrics_sources=_clean_sources(self.lyrics_sources),
             cider_api_token=_clean_token(self.cider_api_token),
-            player_lock=self.player_lock if isinstance(self.player_lock, str) else "",
+            player_priority=list(player_priority),
+            ignored_players=list(ignored_players),
             prefer_best_lyrics=_clean_bool(self.prefer_best_lyrics, True),
             fuzzy_match=_clean_bool(self.fuzzy_match, True),
             cache_enabled=_clean_bool(self.cache_enabled, True),
@@ -325,6 +331,16 @@ class Config:
                 if _clean_bool(data.get("show_translation"), True)
                 else LyricsDisplayMode.ORIGINAL_ONLY
             )
+        # Old files stored a single ``player_lock`` bus name before MPRIS player
+        # prioritization and ignoring were added. Preserve it as the highest-priority
+        # player once, then write only ``player_priority`` and ``ignored_players``.
+        # TODO: Remove when configurations predating player_priority are no longer supported.
+        if "player_priority" not in filtered and "ignored_players" not in filtered and "player_lock" in data:
+            legacy_lock = data.get("player_lock")
+            if isinstance(legacy_lock, str):
+                normalized_lock = normalize_player_id(legacy_lock)
+                if normalized_lock:
+                    filtered["player_priority"] = [normalized_lock]
         migrated_services = migrate_legacy_translation_services(data)
         if migrated_services is not None:
             filtered["translation_services"] = migrated_services

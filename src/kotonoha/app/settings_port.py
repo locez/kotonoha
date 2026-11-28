@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from ..config import Config
@@ -54,6 +54,10 @@ class SettingsDialogPort(Protocol):
 
     def activateWindow(self) -> object:
         """Request keyboard focus for the existing dialog."""
+        ...
+
+    def set_players(self, players: Sequence[PlayerInfo]) -> None:
+        """Refresh discovered MPRIS players while the dialog stays open."""
         ...
 
 

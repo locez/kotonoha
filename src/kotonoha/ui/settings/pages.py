@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QSize, Qt
@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...config import ACCENT_PRESETS, LEAD_MS_LIMIT, Config, LyricsDisplayMode, TranslationServiceConfig
+from ...players import PlayerInfo
 from ...strings import UI_LANGUAGES, Translator
 from .controls import OpacityKey, PanelOpacityState, SettingsWidgets
 from .icons import SettingsIconPageBuilder
@@ -43,6 +44,7 @@ class SettingsPageBuilder:
         *,
         on_clear_cache: Callable[[], None],
         on_manage_cache: Callable[[], None],
+        on_refresh_players: Callable[[], None],
         on_manage_translation_cache: Callable[[], None],
         on_clear_translation_cache: Callable[[], None],
         translator: Translator,
@@ -55,6 +57,7 @@ class SettingsPageBuilder:
             widgets,
             on_clear_cache=on_clear_cache,
             on_manage_cache=on_manage_cache,
+            on_refresh_players=on_refresh_players,
             translator=translator,
         )
         self._translation = SettingsTranslationSectionBuilder(
@@ -432,6 +435,14 @@ class SettingsPageBuilder:
     def selected_display_sources(self) -> list[str]:
         """Return checked display source identifiers in their current list order."""
         return self._sources.selected_display_sources()
+
+    def selected_player_policy(self) -> tuple[list[str], list[str]]:
+        """Return prioritized and ignored MPRIS player identifiers from the Sources tab."""
+        return self._sources.selected_player_policy()
+
+    def set_players(self, players: Sequence[PlayerInfo]) -> None:
+        """Refresh the Sources tab's detected MPRIS players in place."""
+        self._sources.set_players(players)
 
     def chosen_font_family(self) -> str:
         """Preserve an untouched configured fallback chain when applying settings."""

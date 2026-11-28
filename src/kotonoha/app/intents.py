@@ -110,6 +110,11 @@ class RequestRestart:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshMprisPlayers:
+    """Re-scan MPRIS players on the session bus for an open Settings dialog."""
+
+
+@dataclass(frozen=True, slots=True)
 class ChangeTrackOffset:
     """Persist one display timing correction for a structured lyric timeline key."""
 
@@ -157,6 +162,7 @@ SettingsIntent: TypeAlias = (
     | SearchCache
     | DeleteCacheEntries
     | RequestRestart
+    | RefreshMprisPlayers
     | ChangeTrackOffset
     | ChangePosition
 )
@@ -175,6 +181,7 @@ __all__ = [
     "LoadTranslationCacheRecord",
     "OpenCacheManagement",
     "OpenTranslationCacheManagement",
+    "RefreshMprisPlayers",
     "RequestRestart",
     "SaveTranslationApiKey",
     "SearchCache",

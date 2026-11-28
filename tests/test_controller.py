@@ -243,6 +243,7 @@ class _FakeMpris:
         self.cache_entries: tuple[LyricsCacheEntry, ...] = ()
         self.cache_queries: list[LyricsCacheQuery] = []
         self.deleted_cache_keys: list[LyricsCacheKey] = []
+        self.players: list[PlayerInfo] = []
 
     async def start(self) -> None:
         self.start_calls += 1
@@ -267,7 +268,7 @@ class _FakeMpris:
             self._available_started.set()
         if self._available_release is not None:
             await self._available_release.wait()
-        return []
+        return list(self.players)
 
     async def clear_cache(self) -> None:
         return None
@@ -932,6 +933,37 @@ async def test_applying_settings_reaches_the_windows_that_are_already_open(qapp)
         # settings window is the only one that restyles itself when it applies.
         assert cache_factory.created[-1].themes == [ThemeMode.LIGHT]
         assert graph.lyrics_search_factory.created[-1].themes == [ThemeMode.LIGHT]
+    finally:
+        await graph.close()
+        qapp.processEvents()
+
+
+async def test_refresh_mpris_players_updates_open_settings_dialog(qapp):
+    from PyQt6.QtCore import Qt
+
+    mpris = _FakeMpris()
+    mpris.players = [PlayerInfo("org.mpris.MediaPlayer2.chromium.instance1", "Chromium", playback_status="Playing")]
+    graph = _ControllerGraph(qapp, mpris=mpris)
+    try:
+        graph.controller.open_settings()
+        await asyncio.wait_for(graph.settings_factory.created_event.wait(), timeout=1.0)
+        settings = graph.settings_factory.created[-1]
+        players_list = settings.form_widgets.players_list
+        rows = [players_list.item(i) for i in range(players_list.count())]
+        assert [row.data(Qt.ItemDataRole.UserRole) for row in rows if row is not None] == ["chromium"]
+
+        mpris.players = [
+            PlayerInfo("org.mpris.MediaPlayer2.chromium.instance1", "Chromium", playback_status="Playing"),
+            PlayerInfo("org.mpris.MediaPlayer2.mpv.instance99", "mpv", playback_status="Playing"),
+        ]
+        settings.form_widgets.refresh_players.click()
+        await graph.controller._settings_tasks.wait()
+
+        refreshed = [players_list.item(i) for i in range(players_list.count())]
+        assert [row.data(Qt.ItemDataRole.UserRole) for row in refreshed if row is not None] == [
+            "chromium",
+            "mpv",
+        ]
     finally:
         await graph.close()
         qapp.processEvents()

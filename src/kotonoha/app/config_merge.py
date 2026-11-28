@@ -152,7 +152,16 @@ def merge_settings(
             if "display_sources" in changed_fields
             else current.display_sources
         ),
-        player_lock=submitted.player_lock if "player_lock" in changed_fields else current.player_lock,
+        player_priority=(
+            submitted.player_priority
+            if "player_priority" in changed_fields
+            else current.player_priority
+        ),
+        ignored_players=(
+            submitted.ignored_players
+            if "ignored_players" in changed_fields
+            else current.ignored_players
+        ),
         prefer_best_lyrics=(
             submitted.prefer_best_lyrics
             if "prefer_best_lyrics" in changed_fields

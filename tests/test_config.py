@@ -116,12 +116,55 @@ def test_display_sources_roundtrip_preserves_order(tmp_path):
     assert load_config(path).display_sources == ["adapter", "cider"]
 
 
-def test_player_lock_roundtrips_and_clamps():
-    assert Config().player_lock == ""
-    assert Config(player_lock="org.mpris.MediaPlayer2.youtube").clamped().player_lock == (
-        "org.mpris.MediaPlayer2.youtube"
+def test_player_policy_normalizes_deduplicates_and_keeps_ignored_disjoint(tmp_path):
+    assert Config().player_priority == []
+    assert Config().ignored_players == []
+    clamped = Config(
+        player_priority=[
+            "org.mpris.MediaPlayer2.mpv.instance4321",
+            "mpv",
+            "org.mpris.MediaPlayer2.chromium.instance99",
+            "plasma-browser-integration",
+        ],
+        ignored_players=[
+            "org.mpris.MediaPlayer2.chromium.instance12",
+            "firefox.instance_1_2",
+        ],
+    ).clamped()
+    assert clamped.player_priority == ["mpv", "plasma-browser-integration"]
+    assert clamped.ignored_players == ["chromium", "firefox"]
+
+    path = tmp_path / "config.json"
+    save_config(clamped, path)
+    loaded = load_config(path)
+    assert loaded.player_priority == ["mpv", "plasma-browser-integration"]
+    assert loaded.ignored_players == ["chromium", "firefox"]
+    assert Config.from_dict({"player_priority": 123, "ignored_players": "bad"}).player_priority == []
+
+
+def test_legacy_player_lock_migrates_once_to_player_priority(tmp_path):
+    migrated = Config.from_dict({"player_lock": "org.mpris.MediaPlayer2.mpv.instance4321"})
+    assert migrated.player_priority == ["mpv"]
+    assert migrated.ignored_players == []
+    assert "player_lock" not in migrated.to_dict()
+
+    # Invalid or blank legacy values produce empty lists, and explicit new fields win.
+    assert Config.from_dict({"player_lock": 123}).player_priority == []
+    assert Config.from_dict({"player_lock": ""}).player_priority == []
+    explicit = Config.from_dict(
+        {
+            "player_lock": "org.mpris.MediaPlayer2.old",
+            "player_priority": ["vlc"],
+        }
     )
-    assert Config.from_dict({"player_lock": 123}).player_lock == ""
+    assert explicit.player_priority == ["vlc"]
+
+    path = tmp_path / "config.json"
+    save_config(migrated, path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert "player_lock" not in saved
+    assert saved["player_priority"] == ["mpv"]
+    assert saved["ignored_players"] == []
 
 
 def test_cider_api_token_roundtrips_in_config(tmp_path):

@@ -401,7 +401,7 @@ class ApplicationComposition:
             playback_adapter=MprisPlaybackAdapter(),
             playback_session=MprisSession(),
         )
-        mpris.set_player_lock(config.player_lock)
+        mpris.set_player_policy(config.player_priority, config.ignored_players)
         mpris.set_cache_enabled(config.cache_enabled)
         mpris.set_prefer_best(config.prefer_best_lyrics)
         mpris.set_fuzzy(config.fuzzy_match)

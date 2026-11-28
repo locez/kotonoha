@@ -40,6 +40,22 @@ ROOT_IFACE = "org.mpris.MediaPlayer2"
 PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
 
 MPRIS_INTROSPECTION = """<node>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get">
+      <arg name="interface_name" type="s" direction="in"/>
+      <arg name="property_name" type="s" direction="in"/>
+      <arg name="value" type="v" direction="out"/>
+    </method>
+    <method name="GetAll">
+      <arg name="interface_name" type="s" direction="in"/>
+      <arg name="properties" type="a{sv}" direction="out"/>
+    </method>
+    <signal name="PropertiesChanged">
+      <arg name="interface_name" type="s"/>
+      <arg name="changed_properties" type="a{sv}"/>
+      <arg name="invalidated_properties" type="as"/>
+    </signal>
+  </interface>
   <interface name="org.mpris.MediaPlayer2.Player">
     <property name="Metadata" type="a{sv}" access="read"/>
     <property name="PlaybackStatus" type="s" access="read"/>
@@ -177,13 +193,15 @@ class MprisSession:
         try:
             obj = self._bus.get_proxy_object(name, MPRIS_PATH, MPRIS_INTROSPECTION)
             props = obj.get_interface(PROPERTIES_IFACE)
-            identity = await props.call_get(ROOT_IFACE, "Identity")
+            identity = await asyncio.wait_for(props.call_get(ROOT_IFACE, "Identity"), timeout=DBUS_CALL_TIMEOUT)
         except _MPRIS_BOUNDARY_ERRORS as exc:
             logger.debug("player identity read failed for %s: %s", name, exc)
             raise LookupError(name) from exc
         identity_text = str(plain_value(identity) or "")
         try:
-            values = _unwrap(await props.call_get_all(PLAYER_IFACE))
+            values = _unwrap(
+                await asyncio.wait_for(props.call_get_all(PLAYER_IFACE), timeout=DBUS_CALL_TIMEOUT)
+            )
             return identity_text, str(values.get("PlaybackStatus") or ""), parse_metadata(
                 _unwrap(values.get("Metadata", {}))
             )

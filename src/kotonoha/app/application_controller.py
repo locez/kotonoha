@@ -46,6 +46,7 @@ from .intents import (
     LoadTranslationCacheRecord,
     OpenCacheManagement,
     OpenTranslationCacheManagement,
+    RefreshMprisPlayers,
     RequestRestart,
     SaveTranslationApiKey,
     SearchCache,
@@ -106,6 +107,7 @@ class AppController:
         self._config: Config = self._config_service.config
         self._settings_dialog: SettingsDialogPort | None = None
         self._settings_open_task: asyncio.Task[None] | None = None
+        self._players_refresh_task: asyncio.Task[None] | None = None
         self._lifecycle_lock: asyncio.Lock = asyncio.Lock()
         self._started: bool = False
         self._stopped: bool = False
@@ -231,14 +233,16 @@ class AppController:
 
     async def _finish_settings_open(self) -> None:
         """Cancel and await settings discovery before the controller is closed."""
-        task = self._settings_open_task
+        open_task = self._settings_open_task
         self._settings_open_task = None
-        if task is None or task.done():
-            await self._settings_tasks.wait()
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        refresh_task = self._players_refresh_task
+        self._players_refresh_task = None
+        for task in (open_task, refresh_task):
+            if task is None or task.done():
+                continue
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         await self._settings_tasks.wait()
 
     # --- passthrough / lock ---
@@ -336,6 +340,9 @@ class AppController:
         if isinstance(intent, RequestRestart):
             self._restart()
             return
+        if isinstance(intent, RefreshMprisPlayers):
+            self._refresh_settings_players()
+            return
         if isinstance(intent, ChangeTrackOffset):
             self._track_offsets.set_offset(intent.key, intent.offset_ms)
             self._display.set_options(display_options(self._config, self._track_offsets.snapshot()))
@@ -404,6 +411,44 @@ class AppController:
 
     def _clear_dialog(self, _result: int | None = None) -> None:
         self._settings_dialog = None
+        task = self._players_refresh_task
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _refresh_settings_players(self) -> None:
+        """Re-scan MPRIS players and update the open Settings dialog."""
+        if self._settings_dialog is None:
+            return
+        if self._players_refresh_task is not None and not self._players_refresh_task.done():
+            return
+        task = self._settings_tasks.create(
+            self._refresh_settings_players_async(),
+            name="kotonoha-settings-players-refresh",
+        )
+        self._players_refresh_task = task
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._settings_tasks.discard(done)
+            if self._players_refresh_task is done:
+                self._players_refresh_task = None
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                return
+            except (MprisSessionError, OSError, RuntimeError) as exc:
+                logger.warning("Could not refresh MPRIS players: %s", exc)
+
+        task.add_done_callback(finished)
+
+    async def _refresh_settings_players_async(self) -> None:
+        try:
+            players = await self._mpris.available_players()
+        except (MprisSessionError, OSError, TimeoutError) as exc:
+            logger.debug("MPRIS player discovery failed during refresh: %s", exc)
+            players = []
+        dialog = self._settings_dialog
+        if dialog is not None:
+            dialog.set_players(players)
 
     def _restart(self) -> None:
         # Relaunch via `python -m kotonoha` so it works whether we were started as

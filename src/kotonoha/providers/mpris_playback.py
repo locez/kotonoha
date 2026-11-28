@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from ..async_task import create_owned_task, wait_for_owned
 from ..playback.models import MprisPlayerPort, MprisPropertyChange, PlaybackObservation
-from ..players import PlayerInfo
+from ..players import PlayerInfo, normalize_player_id
 from .mpris_adapter import MprisPlaybackAdapter
 from .mpris_session import MprisSessionError
 from .mpris_track import TrackCommit, TrackInfo, TrackObservation, TrackStabilizer
@@ -98,6 +98,9 @@ class MprisPlaybackCoordinator:
         self._last_raw_position: float | None = None
         self._subscribed_name: str | None = None
         self._last_logged_playback_state: tuple[str, str] | None = None
+        # Normalized player_id -> last non-empty D-Bus Identity observed in this
+        # session so recently closed players remain configurable in Settings.
+        self._seen_players: dict[str, str] = {}
 
     @property
     def current_commit(self) -> TrackCommit | None:
@@ -115,11 +118,6 @@ class MprisPlaybackCoordinator:
         return self._stabilizer.transitioning
 
     @property
-    def player_lock(self) -> str:
-        """Return the configured MPRIS bus-name lock."""
-        return self._selector.lock
-
-    @property
     def current_player_name(self) -> str | None:
         """Return the player selected by the latest poll, if one is active."""
         return self._selector.current_name
@@ -129,32 +127,54 @@ class MprisPlaybackCoordinator:
         """Expose the owned session for read-only diagnostics and tests."""
         return self._session
 
-    def set_player_lock(self, bus_name: str) -> None:
-        """Change the preferred player and wake the poller immediately."""
-        updated = bus_name if isinstance(bus_name, str) else ""
-        if updated == self._selector.lock:
+    def set_player_policy(self, priority: Sequence[str], ignored: Sequence[str]) -> None:
+        """Update prioritized and ignored MPRIS players and wake the poller."""
+        if self._selector.set_policy(priority, ignored):
+            self._poll_wakeup.set()
+
+    def _remember_player(self, bus_name: str, identity: str) -> None:
+        """Remember one observed player ID and its best display identity for Settings."""
+        player_id = normalize_player_id(bus_name)
+        if not player_id:
             return
-        self._selector.lock = updated
-        self._poll_wakeup.set()
+        cleaned_identity = identity.strip()
+        if cleaned_identity or player_id not in self._seen_players:
+            self._seen_players[player_id] = cleaned_identity
 
     async def available_players(self) -> list[PlayerInfo]:
-        """Describe reachable MPRIS players for the settings UI."""
+        """Describe reachable and session-seen MPRIS players for the settings UI."""
         if not self._session.connected:
-            return []
-        result: list[PlayerInfo] = []
+            return [
+                PlayerInfo(player_id, identity, running=False)
+                for player_id, identity in sorted(self._seen_players.items())
+            ]
+        raw_players: list[PlayerInfo] = []
         records: list[PlayerRecord] = []
         for name in await self._session.player_names():
             try:
                 identity, status, info = await self._session.describe(name)
             except LookupError:
                 continue
+            self._remember_player(name, identity)
             records.append(PlayerRecord(None, name, status, info))
-            result.append(PlayerInfo(name, identity, info.title, info.artist, status))
+            raw_players.append(PlayerInfo(name, identity, info.title, info.artist, status))
         automatic_name = self._selector.automatic_name(records)
-        return [
-            PlayerInfo(p.bus_name, p.identity, p.title, p.artist, p.playback_status, p.bus_name == automatic_name)
-            for p in result
-        ]
+        live_by_id: dict[str, PlayerInfo] = {}
+        live_order: list[str] = []
+        for candidate in raw_players:
+            enriched = replace(candidate, automatic=candidate.bus_name == automatic_name, running=True)
+            player_id = enriched.player_id
+            existing = live_by_id.get(player_id)
+            if existing is None:
+                live_by_id[player_id] = enriched
+                live_order.append(player_id)
+            elif _player_info_rank(enriched) > _player_info_rank(existing):
+                live_by_id[player_id] = enriched
+        result = [live_by_id[player_id] for player_id in live_order]
+        for player_id, identity in sorted(self._seen_players.items()):
+            if player_id not in live_by_id:
+                result.append(PlayerInfo(player_id, identity, running=False))
+        return result
 
     async def start(self) -> None:
         """Connect the session and start the owned poll task."""
@@ -203,6 +223,7 @@ class MprisPlaybackCoordinator:
                 cancellation_requested = await wait_for_owned(task)
         finally:
             self._subscribed_name = None
+            self._seen_players.clear()
             try:
                 self._session.close()
             finally:
@@ -230,6 +251,7 @@ class MprisPlaybackCoordinator:
             return
 
         identity = await self._session.identity()
+        self._remember_player(name, identity)
         first_info = await self._session.track(player)
         if first_info is None:
             logger.debug("metadata sample was unavailable")
@@ -318,6 +340,9 @@ class MprisPlaybackCoordinator:
 
         collected: list[PlayerRecord] = []
         for name in ordered:
+            if self._selector.is_ignored(name):
+                self._selector.observe(name, "", now)
+                continue
             player = await self._session.player(name)
             if player is None:
                 self._selector.observe(name, "", now)
@@ -327,10 +352,8 @@ class MprisPlaybackCoordinator:
             if status not in {"Playing", "Paused"}:
                 continue
             info = await self._session.track(player)
-            if info is None and name != self._selector.lock:
-                continue
             if info is None:
-                info = TrackInfo("", "", "", None, "")
+                continue
             collected.append(PlayerRecord(player, name, status, info))
 
         selected = self._selector.choose(collected)
@@ -381,6 +404,13 @@ class MprisPlaybackCoordinator:
 def _position_text(position: float | None) -> str:
     """Format optional playback positions consistently in operational logs."""
     return "-" if position is None else f"{position:.3f}s"
+
+
+def _player_info_rank(player: PlayerInfo) -> tuple[int, int, int, int]:
+    """Rank duplicate live instances of the same player ID for picker display."""
+    has_track = int(bool(player.title or player.artist))
+    status_rank = 2 if player.playback_status == "Playing" else 1 if player.playback_status == "Paused" else 0
+    return (int(player.automatic), status_rank, has_track, int(bool(player.artist)))
 
 
 __all__ = ["MprisPlaybackCoordinator", "MprisSessionPort", "PlaybackSample"]

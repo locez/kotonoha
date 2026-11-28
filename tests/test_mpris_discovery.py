@@ -65,17 +65,33 @@ class _FakeSession:
         self.connected = False
 
 
-def _coordinator(players, *, lock=""):
+def _coordinator(players, *, priority=(), ignored=()):
     """players: {bus_name: (player_obj, status, TrackInfo)}."""
     coordinator = MprisPlaybackCoordinator(
         session=_FakeSession(players),
         playback_adapter=MprisPlaybackAdapter(),
     )
-    coordinator.set_player_lock(lock)
+    coordinator.set_player_policy(priority, ignored)
     return coordinator
+
+
 async def test_coordinator_prefers_complete_metadata_over_alphabetical():
     # Chrome sorts first but reports an empty artist; PBI has the real artist.
     chromium = ("chrome", "Playing", TrackInfo("Song - YouTube", "", "", 180.0, "/c"))
+    pbi = ("pbi", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/p"))
+    players = {
+        "org.mpris.MediaPlayer2.chromium.instance1": chromium,
+        "org.mpris.MediaPlayer2.plasma-browser-integration": pbi,
+    }
+    coordinator = _coordinator(players)
+
+    await coordinator.poll_once(now=0.0)
+
+    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.plasma-browser-integration"
+
+
+async def test_coordinator_prefers_plasma_bridge_over_native_browser_when_both_have_artist():
+    chromium = ("chrome", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/c"))
     pbi = ("pbi", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/p"))
     players = {
         "org.mpris.MediaPlayer2.chromium.instance1": chromium,
@@ -118,19 +134,19 @@ async def test_coordinator_keeps_current_when_new_player_is_within_recency_margi
     assert coordinator.current_player_name == "org.mpris.MediaPlayer2.old"
 
 
-async def test_coordinator_lock_beats_recently_started_rival():
-    locked = ("locked", "Playing", TrackInfo("Song", "", "", 180.0, "/locked"))
+async def test_coordinator_priority_beats_recently_started_rival():
+    preferred = ("preferred", "Playing", TrackInfo("Song", "", "", 180.0, "/preferred"))
     rival = ("rival", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/rival"))
-    players = {"org.mpris.MediaPlayer2.locked": locked}
-    coordinator = _coordinator(players, lock="org.mpris.MediaPlayer2.locked")
+    players = {"org.mpris.MediaPlayer2.preferred.instance12": preferred}
+    coordinator = _coordinator(players, priority=["preferred"])
 
     await coordinator.poll_once(now=0.0)
-    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.locked"
+    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.preferred.instance12"
 
     players["org.mpris.MediaPlayer2.rival"] = rival
     await coordinator.poll_once(now=20.0)
 
-    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.locked"
+    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.preferred.instance12"
 
 
 async def test_coordinator_clears_selection_when_player_vanishes():
@@ -146,24 +162,20 @@ async def test_coordinator_clears_selection_when_player_vanishes():
     assert coordinator.current_player_name is None
 
 
-async def test_coordinator_lock_beats_more_complete_rival():
-    locked = ("locked", "Playing", TrackInfo("Song", "", "", 180.0, "/locked"))
-    rival = ("rival", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/rival"))
-    players = {
-        "org.mpris.MediaPlayer2.locked": locked,
-        "org.mpris.MediaPlayer2.rival": rival,
-    }
-    coordinator = _coordinator(players, lock="org.mpris.MediaPlayer2.locked")
+async def test_coordinator_ignored_player_is_skipped_even_when_playing_alone():
+    ignored_player = ("ignored", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/ignored"))
+    players = {"org.mpris.MediaPlayer2.chromium.instance1": ignored_player}
+    coordinator = _coordinator(players, ignored=["chromium"])
 
     await coordinator.poll_once(now=0.0)
 
-    assert coordinator.current_player_name == "org.mpris.MediaPlayer2.locked"
+    assert coordinator.current_player_name is None
 
 
-async def test_coordinator_absent_lock_falls_back_to_automatic():
+async def test_coordinator_absent_priority_falls_back_to_automatic():
     rival = ("rival", "Playing", TrackInfo("Song", "Artist", "Album", 180.0, "/rival"))
     players = {"org.mpris.MediaPlayer2.rival": rival}
-    coordinator = _coordinator(players, lock="org.mpris.MediaPlayer2.closed")
+    coordinator = _coordinator(players, priority=["closed"])
 
     await coordinator.poll_once(now=0.0)
 
@@ -196,16 +208,16 @@ class _PlayerProperties:
         }
 
 
-class _DetailFailingProperties(_PlayerProperties):
-    async def call_get_all(self, _interface):
-        raise RuntimeError("optional player detail unavailable")
-
-
 class _PlayerObject:
-    def __init__(self, properties):
+    def __init__(self, properties, interfaces: frozenset[str]):
         self.properties = properties
+        self._interfaces = interfaces
 
     def get_interface(self, interface):
+        from dbus_fast.errors import InterfaceNotFoundError
+
+        if interface not in self._interfaces:
+            raise InterfaceNotFoundError(f"interface not found on this object: {interface}")
         if interface == "org.freedesktop.DBus.Properties":
             return self.properties
         raise AssertionError(interface)
@@ -220,10 +232,13 @@ class _DiscoveryBus:
     async def introspect(self, _name, _path):
         return object()
 
-    def get_proxy_object(self, name, _path, _introspection):
+    def get_proxy_object(self, name, _path, introspection):
         if name == "org.freedesktop.DBus":
             return _NameDirectory(self.players)
-        return _PlayerObject(self.players[name])
+        from dbus_fast.introspection import Node
+
+        interfaces = frozenset(iface.name for iface in Node.parse(introspection).interfaces)
+        return _PlayerObject(self.players[name], interfaces)
 
 
 class _NameDirectory:
@@ -309,3 +324,67 @@ async def test_coordinator_source_with_no_artist_never_wins_on_recency():
     await coordinator.poll_once(now=20.0)
 
     assert coordinator.current_player_name == "org.mpris.MediaPlayer2.plasma-browser-integration"
+
+
+async def test_coordinator_available_players_deduplicates_instances_and_remembers_closed_players():
+    bus = _DiscoveryBus(
+        {
+            "org.mpris.MediaPlayer2.mpv.instance1": _PlayerProperties("mpv", "Stopped", {}),
+            "org.mpris.MediaPlayer2.mpv.instance2": _PlayerProperties(
+                "mpv",
+                "Playing",
+                {"xesam:title": "Track", "xesam:artist": ["Band"]},
+            ),
+            "org.mpris.MediaPlayer2.chromium.instance5": _PlayerProperties(
+                "Chromium",
+                "Playing",
+                {"xesam:title": "Web", "xesam:artist": ["Band"]},
+            ),
+        }
+    )
+    coordinator = MprisPlaybackCoordinator(
+        session=MprisSession(bus=bus),
+        playback_adapter=MprisPlaybackAdapter(),
+    )
+    coordinator.set_player_policy(["mpv"], ["chromium"])
+
+    first = await coordinator.available_players()
+    first_by_id = {p.player_id: p for p in first}
+    assert list(first_by_id) == ["chromium", "mpv"]
+    assert first_by_id["mpv"].playback_status == "Playing"
+    assert first_by_id["mpv"].automatic is True
+    assert first_by_id["chromium"].automatic is False
+
+    # Close mpv: it remains visible as a session-remembered offline player so the user
+    # can still reorder or configure it in Settings without reopening mpv.
+    del bus.players["org.mpris.MediaPlayer2.mpv.instance1"]
+    del bus.players["org.mpris.MediaPlayer2.mpv.instance2"]
+    second = await coordinator.available_players()
+    by_id = {p.player_id: p for p in second}
+    assert set(by_id) == {"chromium", "mpv"}
+    assert by_id["mpv"].running is False
+    assert by_id["mpv"].identity == "mpv"
+    assert by_id["chromium"].running is True
+    assert by_id["chromium"].automatic is False
+
+
+def test_mpris_introspection_declares_properties_and_player_interfaces():
+    # dbus-fast resolves get_interface() strictly against the XML passed to
+    # get_proxy_object(). Omitting org.freedesktop.DBus.Properties broke
+    # describe(), identity(), and PropertiesChanged subscriptions on real buses
+    # while mock buses that bypassed XML parsing stayed green.
+    from dbus_fast.introspection import Node
+
+    from kotonoha.providers.mpris_session import MPRIS_INTROSPECTION, PLAYER_IFACE, PROPERTIES_IFACE
+
+    node = Node.parse(MPRIS_INTROSPECTION)
+    interfaces = {iface.name: iface for iface in node.interfaces}
+
+    assert PROPERTIES_IFACE in interfaces
+    props = interfaces[PROPERTIES_IFACE]
+    assert {m.name for m in props.methods} >= {"Get", "GetAll"}
+    assert {s.name for s in props.signals} >= {"PropertiesChanged"}
+
+    assert PLAYER_IFACE in interfaces
+    player = interfaces[PLAYER_IFACE]
+    assert {p.name for p in player.properties} >= {"Metadata", "PlaybackStatus", "Position"}

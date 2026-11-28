@@ -117,7 +117,9 @@ class SettingsWidgets:
         self.margin_x = QSpinBox()
         self.passthrough = QCheckBox()
 
-        self.player_combo = SettingsComboBox()
+        self.players_list = QListWidget()
+        self.refresh_players = QPushButton()
+        self.remove_player = QPushButton()
         self.sources_list = QListWidget()
         self.display_sources_list = QListWidget()
         self.prefer_best = QCheckBox()

@@ -132,43 +132,125 @@ def test_display_sources_keep_enabled_order_for_runtime_priority(qapp):
     dialog.close()
 
 
-def test_unavailable_player_lock_survives_dialog_roundtrip(qapp):
+def test_offline_saved_player_survives_dialog_roundtrip_and_can_be_removed(qapp):
     dialog = SettingsDialog(
-        Config(player_lock="org.mpris.MediaPlayer2.closed", ui_language=UiLanguage.EN), players=[]
+        Config(player_priority=["closed"], ignored_players=["chromium"], ui_language=UiLanguage.EN),
+        players=[],
     )
 
-    assert dialog.form_widgets.player_combo.currentData() == "org.mpris.MediaPlayer2.closed"
-    assert "unavailable" in dialog.form_widgets.player_combo.currentText().lower()
-    assert dialog.current_config().player_lock == "org.mpris.MediaPlayer2.closed"
+    players_list = dialog.form_widgets.players_list
+    assert players_list.count() == 2
+    first = players_list.item(0)
+    second = players_list.item(1)
+    assert first is not None and second is not None
+    assert first.data(Qt.ItemDataRole.UserRole) == "closed"
+    assert first.checkState() == Qt.CheckState.Checked
+    assert "not running" in first.text().lower()
+    assert second.data(Qt.ItemDataRole.UserRole) == "chromium"
+    assert second.checkState() == Qt.CheckState.Unchecked
+    assert dialog.current_config().player_priority == ["closed"]
+    assert dialog.current_config().ignored_players == ["chromium"]
+
+    players_list.setCurrentRow(0)
+    assert dialog.form_widgets.remove_player.isEnabled() is True
+    dialog.form_widgets.remove_player.click()
+    assert dialog.current_config().player_priority == []
+    assert dialog.current_config().ignored_players == ["chromium"]
     dialog.close()
 
 
-def test_detected_players_are_readable_and_store_bus_name(qapp):
+def test_detected_players_distinguish_identities_and_only_persist_when_edited(qapp):
     dialog = SettingsDialog(
         Config(ui_language=UiLanguage.EN),
-        players=[PlayerInfo("org.mpris.MediaPlayer2.youtube", "YouTube Music", "Song", "Artist", "Playing", True)],
+        players=[
+            PlayerInfo(
+                "org.mpris.MediaPlayer2.firefox.instance_1_298",
+                "Mozilla Firefox",
+                "Song",
+                "Artist",
+                "Playing",
+                False,
+            ),
+            PlayerInfo(
+                "org.mpris.MediaPlayer2.plasma-browser-integration",
+                "Mozilla Firefox",
+                "Song",
+                "Artist",
+                "Playing",
+                True,
+            ),
+        ],
     )
 
-    index = dialog.form_widgets.player_combo.findData("org.mpris.MediaPlayer2.youtube")
-    assert index > 0
-    assert dialog.form_widgets.player_combo.itemText(index) == "Current · YouTube Music · Playing · Song by Artist"
-    dialog.form_widgets.player_combo.setCurrentIndex(index)
-    assert dialog.current_config().player_lock == "org.mpris.MediaPlayer2.youtube"
+    players_list = dialog.form_widgets.players_list
+    first_item = players_list.item(0)
+    second_item = players_list.item(1)
+    assert first_item is not None and second_item is not None
+    assert first_item.text() == "Mozilla Firefox (firefox) · Playing · Song by Artist"
+    assert (
+        second_item.text()
+        == "Current · Mozilla Firefox (plasma-browser-integration) · Playing · Song by Artist"
+    )
+    # Untouched defaults must not freeze currently running players into player_priority.
+    assert dialog.current_config().player_priority == []
+    assert dialog.current_config().ignored_players == []
+
+    # Running rows cannot be removed (users uncheck them to ignore instead).
+    players_list.setCurrentRow(0)
+    assert dialog.form_widgets.remove_player.isEnabled() is False
+
+    # Reorder and uncheck firefox -> persisted under normalized IDs.
+    bridge_item = players_list.takeItem(1)
+    assert bridge_item is not None
+    players_list.insertItem(0, bridge_item)
+    firefox_item = players_list.item(1)
+    assert firefox_item is not None
+    firefox_item.setCheckState(Qt.CheckState.Unchecked)
+    assert dialog.current_config().player_priority == ["plasma-browser-integration"]
+    assert dialog.current_config().ignored_players == ["firefox"]
     dialog.close()
 
 
-def test_idle_player_row_has_status_and_unavailable_choice_stays_selected(qapp):
-    bus_name = "org.mpris.MediaPlayer2.closed"
+def test_refreshing_players_preserves_staged_order_and_adds_new_players(qapp):
+    from kotonoha.app.intents import RefreshMprisPlayers
+
     dialog = SettingsDialog(
-        Config(player_lock=bus_name, ui_language=UiLanguage.EN),
-        players=[PlayerInfo("org.mpris.MediaPlayer2.idle", "Idle player", playback_status="Stopped")],
+        Config(ui_language=UiLanguage.EN),
+        players=[
+            PlayerInfo("org.mpris.MediaPlayer2.chromium.instance1", "Chromium", playback_status="Playing"),
+            PlayerInfo(
+                "org.mpris.MediaPlayer2.plasma-browser-integration",
+                "Chromium",
+                playback_status="Playing",
+                automatic=True,
+            ),
+        ],
+    )
+    intents = []
+    dialog.intent_requested.connect(intents.append)
+    dialog.form_widgets.refresh_players.click()
+    assert intents == [RefreshMprisPlayers()]
+
+    players_list = dialog.form_widgets.players_list
+    first_player = players_list.item(0)
+    assert first_player is not None
+    first_player.setCheckState(Qt.CheckState.Unchecked)
+
+    dialog.set_players(
+        [
+            PlayerInfo("org.mpris.MediaPlayer2.chromium.instance1", "Chromium", playback_status="Paused"),
+            PlayerInfo(
+                "org.mpris.MediaPlayer2.plasma-browser-integration",
+                "Chromium",
+                playback_status="Playing",
+                automatic=True,
+            ),
+            PlayerInfo("org.mpris.MediaPlayer2.mpv.instance77", "mpv", playback_status="Playing"),
+        ]
     )
 
-    idle_index = dialog.form_widgets.player_combo.findData("org.mpris.MediaPlayer2.idle")
-    assert dialog.form_widgets.player_combo.itemText(idle_index) == "Idle player · Stopped"
-    assert dialog.form_widgets.player_combo.currentData() == bus_name
-    assert dialog.form_widgets.player_combo.currentText() == bus_name + " (unavailable)"
-    assert dialog.current_config().player_lock == bus_name
+    assert dialog.current_config().player_priority == ["plasma-browser-integration", "mpv"]
+    assert dialog.current_config().ignored_players == ["chromium"]
     dialog.close()
 
 
@@ -938,10 +1020,10 @@ def test_icon_picker_shows_preview_only_and_updates_config(qapp):
 
 def test_resetting_the_sources_page_restores_automatic_player_selection(qapp):
     # Reset this tab rebuilds the page from defaults, but the staged config keeps
-    # any field the page's reset list omits — so a configured lock survived the
-    # reset and Apply persisted it.
+    # any field the page's reset list omits — so configured player rules survived the
+    # reset and Apply persisted them.
     dialog = SettingsDialog(
-        Config(player_lock="org.mpris.MediaPlayer2.closed"),
+        Config(player_priority=["closed"], ignored_players=["chromium"]),
         players=[PlayerInfo("org.mpris.MediaPlayer2.a", "A")],
     )
     sources = next(i for i, fields in enumerate(PAGE_FIELDS) if "lyrics_sources" in fields)
@@ -949,7 +1031,8 @@ def test_resetting_the_sources_page_restores_automatic_player_selection(qapp):
 
     dialog._reset_current_page()
 
-    assert dialog.current_config().player_lock == ""
+    assert dialog.current_config().player_priority == []
+    assert dialog.current_config().ignored_players == []
     dialog.close()
 
 

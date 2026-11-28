@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 
 from ..app.source_contracts import MprisSourcePort
 from ..config import DEFAULT_LYRICS_SOURCES
@@ -59,9 +60,9 @@ class MprisProvider:
         """Replace the ordered source plan used for future tracks."""
         self._lyrics.set_lyrics_sources(sources)
 
-    def set_player_lock(self, bus_name: str) -> None:
-        """Select the MPRIS bus name owned by the playback coordinator."""
-        self._playback.set_player_lock(bus_name)
+    def set_player_policy(self, priority: Sequence[str], ignored: Sequence[str]) -> None:
+        """Apply prioritized and ignored MPRIS players on the playback coordinator."""
+        self._playback.set_player_policy(priority, ignored)
 
     async def available_players(self) -> list[PlayerInfo]:
         """Return the player list collected through the playback coordinator."""
