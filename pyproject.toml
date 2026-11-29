@@ -17,7 +17,7 @@ cmake.args = ["-DKOTONOHA_INSTALL_DIR=kotonoha"]
 
 [project]
 name = "kotonoha"
-version = "0.3.2"
+version = "0.4.0"
 description = "Linux desktop lyrics overlay bridge using PyQt6 and external player adapters."
 readme = "README.md"
 authors = [
