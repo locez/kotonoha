@@ -91,6 +91,7 @@ jobs:
             python3-aiohttp \
             python3-all \
             python3-dbus-fast \
+            python3-keyring \
             python3-scikit-build-core \
             python3-pyqt6 \
             python3-pyqt6.qtsvg \
