@@ -6,10 +6,16 @@ from pathlib import Path
 import pytest
 
 from kotonoha.app.track_offset_service import TrackOffsetPersistenceState, TrackOffsetService
-from kotonoha.display.offsets import TrackOffsetEntry, TrackOffsetKey, TrackOffsetSnapshot, track_offset_key
+from kotonoha.display.offsets import (
+    TRACK_OFFSET_LIMIT_MS,
+    TrackOffsetEntry,
+    TrackOffsetKey,
+    TrackOffsetSnapshot,
+    track_offset_key,
+)
 from kotonoha.lyrics.models import LyricLine, LyricsCacheState, LyricsDocument, LyricsOrigin, TimingKind
 from kotonoha.playback.models import TrackIdentity
-from kotonoha.state import TrackOffsetStore
+from kotonoha.state import TRACK_OFFSET_SCHEMA_VERSION, TrackOffsetStore
 
 
 def _track() -> TrackIdentity:
@@ -142,7 +148,56 @@ def test_sqlite_store_migrates_legacy_millisecond_duration(tmp_path: Path) -> No
         version = connection.execute("PRAGMA user_version").fetchone()[0]
     assert "track_duration_s" in columns
     assert "track_duration_ms" not in columns
-    assert version == 2
+    assert version == TRACK_OFFSET_SCHEMA_VERSION
+
+
+def test_sqlite_store_migrates_v2_limit_and_persists_one_hour_offsets(tmp_path: Path) -> None:
+    """Migrating a v2 database replaces the legacy +-10 s CHECK with the +-1 h bound."""
+    path = tmp_path / "track-offsets.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE track_offsets (
+                track_title TEXT NOT NULL,
+                track_artist TEXT NOT NULL,
+                track_album TEXT NOT NULL,
+                track_duration_s INTEGER NOT NULL,
+                lyrics_source_id TEXT NOT NULL,
+                lyrics_song_id TEXT NOT NULL,
+                lyrics_digest TEXT NOT NULL,
+                offset_ms INTEGER NOT NULL CHECK (offset_ms BETWEEN -10000 AND 10000),
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (
+                    track_title, track_artist, track_album, track_duration_s,
+                    lyrics_source_id, lyrics_song_id, lyrics_digest
+                )
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 2;
+            """
+        )
+        connection.execute(
+            "INSERT INTO track_offsets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("song", "artist", "album", 180, "test", "song-1", "a" * 64, -500, 1.0),
+        )
+
+    store = TrackOffsetStore(path)
+    existing_key = TrackOffsetKey("song", "artist", "album", 180, "test", "song-1", "a" * 64)
+    large_key = _key(_document("long intro"))
+    max_key = _key(_document("live concert"))
+
+    assert store.load().offset_for(existing_key) == -500
+
+    store.upsert(TrackOffsetEntry(large_key, 45_000))
+    store.upsert(TrackOffsetEntry(max_key, -TRACK_OFFSET_LIMIT_MS - 5_000))
+
+    loaded = store.load()
+    assert loaded.offset_for(existing_key) == -500
+    assert loaded.offset_for(large_key) == 45_000
+    assert loaded.offset_for(max_key) == -TRACK_OFFSET_LIMIT_MS
+    assert TRACK_OFFSET_LIMIT_MS == 3_600_000
+    with sqlite3.connect(path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+    assert version == TRACK_OFFSET_SCHEMA_VERSION
 
 
 class _MemoryOffsetWriter:
