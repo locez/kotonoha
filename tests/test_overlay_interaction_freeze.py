@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest
 from overlay_helpers import FakeScreen, LayerShellStub, UnavailableController, build_overlay
 from PyQt6.QtCore import QEvent, QEventLoop, QObject, QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QMouseEvent
@@ -23,6 +24,7 @@ from kotonoha.display.presentation import DisplayEngine
 from kotonoha.display.timeline import TimelineEngine
 from kotonoha.lyrics.models import LyricLine, LyricsDocument, TimingKind
 from kotonoha.playback.models import PlaybackObservation, PlaybackStatus, TrackIdentity
+from kotonoha.ui.overlay.chrome import OffsetRepeatAccelerator, OffsetRepeatStage
 from kotonoha.ui.overlay.freeze import OverlayInteractionFreezeController
 from kotonoha.ui.overlay.publisher import QtDisplayPublisher
 from kotonoha.ui.overlay.state import LyricsState
@@ -393,6 +395,151 @@ def test_dragging_while_hover_frozen_does_not_snap_back_to_old_bottom_edge(qapp:
             # Wait for the unfreeze to actually complete (pill shrinks to "Hi").
             assert _wait_until(lambda: overlay._container.width() < frozen_width)
             assert overlay._layer_pos.y() < old_y - 50
+    finally:
+        overlay.shutdown()
+        overlay.deleteLater()
+        _settle(qapp)
+
+
+def test_offset_repeat_accelerator_ramps_stops_on_release_and_handles_outside_release() -> None:
+    """Holding ramps across stages, lifting suppresses release overshoot, and taps stay 100 ms."""
+    accelerator = OffsetRepeatAccelerator()
+
+    # Single quick tap always uses the 100 ms base step.
+    accelerator.on_press(1)
+    accelerator.on_release(1, still_down=False)
+    assert accelerator.consume_step_ms(1, repeating=False) == 100
+
+    # Continuous hold ramps cleanly through every acceleration stage.
+    accelerator.on_press(1)
+    steps: list[int] = []
+    for _ in range(85):
+        accelerator.on_release(1, still_down=True)
+        step = accelerator.consume_step_ms(1, repeating=True)
+        assert step is not None
+        steps.append(step)
+        accelerator.on_press(1)
+
+    assert steps[0] == 100
+    assert steps[9] == 100
+    assert steps[10] == 200
+    assert steps[22] == 500
+    assert steps[38] == 1_000
+    assert steps[58] == 2_000
+    assert steps[83] == 5_000
+
+    # Lifting inside the button suppresses the trailing clicked(isDown=False) so it never overshoots.
+    accelerator.on_release(1, still_down=False)
+    assert accelerator.consume_step_ms(1, repeating=False) is None
+
+    # The very next tap returns immediately to 100 ms.
+    accelerator.on_press(1)
+    accelerator.on_release(1, still_down=False)
+    assert accelerator.consume_step_ms(1, repeating=False) == 100
+
+    # Releasing outside the button (no trailing clicked) must not swallow a later tap
+    # or an immediate click on the opposite direction.
+    accelerator.on_press(-1)
+    assert accelerator.consume_step_ms(-1, repeating=True) == 100
+    accelerator.on_release(-1, still_down=False)
+    assert accelerator.consume_step_ms(1, repeating=False) == 100
+
+    accelerator.on_press(-1)
+    assert accelerator.consume_step_ms(-1, repeating=True) == 100
+    accelerator.on_release(-1, still_down=False)
+    accelerator.on_press(-1)
+    accelerator.on_release(-1, still_down=False)
+    assert accelerator.consume_step_ms(-1, repeating=False) == 100
+
+    # Stage configuration enforces positive bounds and strictly ascending thresholds.
+    with pytest.raises(ValueError):
+        OffsetRepeatStage(min_ticks=0, step_ms=100)
+    with pytest.raises(ValueError):
+        OffsetRepeatStage(min_ticks=1, step_ms=0)
+    with pytest.raises(ValueError):
+        OffsetRepeatAccelerator(
+            stages=(
+                OffsetRepeatStage(min_ticks=5, step_ms=200),
+                OffsetRepeatStage(min_ticks=5, step_ms=500),
+            )
+        )
+
+
+def test_holding_offset_button_accelerates_steps_and_stops_on_release(qapp: QApplication) -> None:
+    """Holding an overlay offset button ramps default stages and returns to 100 ms on the next tap."""
+    screen = FakeScreen("DP-1", 0, 0, 1920, 1080)
+    offsets = _MutableTrackOffsets()
+    state = LyricsState()
+    overlay = build_overlay(
+        state,
+        Config(panel_width_mode=PanelWidthMode.FIT, fx_animate=False),
+        UnavailableController(),
+        track_offsets=offsets,
+    )
+    overlay._earlier_btn.setAutoRepeatDelay(15)
+    overlay._earlier_btn.setAutoRepeatInterval(10)
+    applied_steps: list[int] = []
+    last_offset = 0
+
+    def record_change(change: ChangeTrackOffset) -> None:
+        nonlocal last_offset
+        applied_steps.append(change.offset_ms - last_offset)
+        last_offset = change.offset_ms
+        offsets.apply(change)
+
+    try:
+        with patch.object(QGuiApplication, "screens", return_value=[screen]):
+            overlay.show()
+            overlay._on_frame(
+                display_frame(
+                    has_lyrics=True,
+                    title="Song",
+                    artist="Artist",
+                    duration_s=180.0,
+                    current=LyricLine(0, "line", 0.0, 4.0, "line", "", ()),
+                    current_time=1.0,
+                    is_playing=True,
+                )
+            )
+            _settle(qapp)
+            overlay.track_offset_changed.connect(record_change)
+
+            center = QPointF(overlay._earlier_btn.width() / 2.0, overlay._earlier_btn.height() / 2.0)
+            QApplication.sendEvent(
+                overlay._earlier_btn,
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    center,
+                    center,
+                    center,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            assert _wait_until(lambda: 200 in applied_steps, timeout_ms=1500)
+            count_before_release = len(applied_steps)
+            QApplication.sendEvent(
+                overlay._earlier_btn,
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    center,
+                    center,
+                    center,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            _settle(qapp)
+
+            assert applied_steps[:10] == [100] * 10
+            assert 200 in applied_steps[10:]
+            assert len(applied_steps) == count_before_release
+
+            overlay._earlier_btn.click()
+            _settle(qapp)
+            assert applied_steps[-1] == 100
     finally:
         overlay.shutdown()
         overlay.deleteLater()

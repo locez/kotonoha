@@ -32,12 +32,17 @@ from PyQt6.QtWidgets import (
 from ...app.intents import ChangePosition, ChangeTrackOffset
 from ...config import Config
 from ...display.models import DisplayFrame
-from ...display.offsets import EMPTY_TRACK_OFFSETS, TrackOffsetKey, TrackOffsetReader
+from ...display.offsets import (
+    EMPTY_TRACK_OFFSETS,
+    TRACK_OFFSET_STEP_MS,
+    TrackOffsetKey,
+    TrackOffsetReader,
+)
 from ...lyrics.match import TrackMetadata
 from ...platform import OverlayPlatformFactory, QtWindowHost
 from ...platform.overlay_contracts import DragMode, SurfacePort, SurfaceResult, WindowMenuRequest
 from ...strings import Translator
-from .chrome import OverlayChromeController
+from .chrome import OffsetRepeatAccelerator, OverlayChromeController
 from .content import OverlayContentController
 from .freeze import OverlayInteractionFreezeController
 from .geometry import ScreenLike
@@ -75,6 +80,7 @@ class LyricsOverlay(QWidget):
     _chrome: OverlayChromeController
     _content: OverlayContentController
     _freeze: OverlayInteractionFreezeController
+    _offset_repeat: OffsetRepeatAccelerator
     _presentation: OverlayPresentationController
     _activation_timer: QTimer
     _activation_retry_timer: QTimer
@@ -104,6 +110,7 @@ class LyricsOverlay(QWidget):
         self._closing = False
         self._suppress_control_click = False
         self._passthrough = config.passthrough
+        self._offset_repeat = OffsetRepeatAccelerator()
         self._chrome = OverlayChromeController(self, self._translator)
         app = QApplication.instance()
         self._activation_timer = QTimer(self)
@@ -231,6 +238,7 @@ class LyricsOverlay(QWidget):
         self._blur_timer.stop()
         self._geometry_timer.stop()
         self._control_click_timer.stop()
+        self._offset_repeat.reset()
         self._freeze.stop()
         self._content.stop()
         result = self._surface.close()
@@ -300,6 +308,7 @@ class LyricsOverlay(QWidget):
         """Apply configuration to the surface, presentation, and overlay chrome."""
         if self._closed or self._closing:
             return
+        self._offset_repeat.reset()
         self._freeze.stop()
         self._config = config
         self._surface.update_config(config)
@@ -478,6 +487,7 @@ class LyricsOverlay(QWidget):
         self._surface.set_input_mode(enabled)
         self._update_lock_icon()
         self._update_chrome()
+        self._offset_repeat.reset()
         self._freeze.clear()
         # Chrome visibility just changed the pill size; lay out, then set the region.
         self._schedule_input_region()
@@ -495,32 +505,58 @@ class LyricsOverlay(QWidget):
     def _refresh_input_region(self) -> None:
         self._schedule_input_region()
 
-    def _nudge_earlier(self) -> None:
+    def _nudge_earlier(self, step_ms: int = TRACK_OFFSET_STEP_MS) -> None:
         """Delegate an earlier offset intent to the content owner."""
         if not self._closed and not self._closing:
-            self._content.nudge_earlier()
+            self._content.nudge_earlier(step_ms)
 
-    def _nudge_later(self) -> None:
+    def _nudge_later(self, step_ms: int = TRACK_OFFSET_STEP_MS) -> None:
         """Delegate a later offset intent to the content owner."""
         if not self._closed and not self._closing:
-            self._content.nudge_later()
+            self._content.nudge_later(step_ms)
 
     def _on_lock_clicked(self) -> None:
         """Suppress a lock click retargeted from a completed window drag."""
         if not self._finish_control_drag_if_needed():
             self.passthrough_toggle_requested.emit()
 
+    def _on_earlier_pressed(self) -> None:
+        """Begin tracking an advance-lyrics button hold for step acceleration."""
+        self._offset_repeat.on_press(1)
+
+    def _on_earlier_released(self) -> None:
+        """Finish an advance-lyrics button hold once the pointer lifts."""
+        self._offset_repeat.on_release(1, still_down=self._earlier_btn.isDown())
+
     def _on_earlier_clicked(self) -> None:
-        """Suppress an offset click retargeted from a completed window drag."""
-        if not self._finish_control_drag_if_needed():
-            self._freeze.keep_alive(self._current_container_width())
-            self._nudge_earlier()
+        """Apply one advance-lyrics tap or accelerated repeat tick."""
+        if self._finish_control_drag_if_needed():
+            self._offset_repeat.reset()
+            return
+        step_ms = self._offset_repeat.consume_step_ms(1, repeating=self._earlier_btn.isDown())
+        if step_ms is None:
+            return
+        self._freeze.keep_alive(self._current_container_width())
+        self._nudge_earlier(step_ms)
+
+    def _on_later_pressed(self) -> None:
+        """Begin tracking a delay-lyrics button hold for step acceleration."""
+        self._offset_repeat.on_press(-1)
+
+    def _on_later_released(self) -> None:
+        """Finish a delay-lyrics button hold once the pointer lifts."""
+        self._offset_repeat.on_release(-1, still_down=self._later_btn.isDown())
 
     def _on_later_clicked(self) -> None:
-        """Suppress an offset click retargeted from a completed window drag."""
-        if not self._finish_control_drag_if_needed():
-            self._freeze.keep_alive(self._current_container_width())
-            self._nudge_later()
+        """Apply one delay-lyrics tap or accelerated repeat tick."""
+        if self._finish_control_drag_if_needed():
+            self._offset_repeat.reset()
+            return
+        step_ms = self._offset_repeat.consume_step_ms(-1, repeating=self._later_btn.isDown())
+        if step_ms is None:
+            return
+        self._freeze.keep_alive(self._current_container_width())
+        self._nudge_later(step_ms)
 
     def _on_settings_clicked(self) -> None:
         """Suppress a settings click retargeted from a completed window drag."""

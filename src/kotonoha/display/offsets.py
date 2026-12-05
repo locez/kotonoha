@@ -13,13 +13,13 @@ from typing import Protocol
 from ..lyrics.models import LyricsDocument
 from ..playback.models import TrackIdentity
 
-TRACK_OFFSET_LIMIT_MS = 10_000
+TRACK_OFFSET_LIMIT_MS = 3_600_000
 TRACK_OFFSET_STEP_MS = 100
 MAX_OFFSET_IDENTITY_TEXT = 2048
 
 
 def clamp_track_offset(offset_ms: int) -> int:
-    """Return a display timing correction constrained to plus or minus ten seconds."""
+    """Return a display timing correction constrained to plus or minus one hour."""
     if isinstance(offset_ms, bool) or not isinstance(offset_ms, int):
         raise TypeError("track offset must be an integer number of milliseconds")
     return max(-TRACK_OFFSET_LIMIT_MS, min(TRACK_OFFSET_LIMIT_MS, offset_ms))

@@ -160,25 +160,47 @@ class OverlayContentController:
             None,
         )
 
-    def nudge_earlier(self) -> None:
-        """Move this track's lyrics earlier by one configured step."""
-        self._nudge_offset(TRACK_OFFSET_STEP_MS)
+    def nudge_earlier(self, step_ms: int = TRACK_OFFSET_STEP_MS) -> None:
+        """Advance this track's lyrics by ``step_ms`` milliseconds."""
+        self._nudge_offset(self._validated_step_ms(step_ms))
 
-    def nudge_later(self) -> None:
-        """Move this track's lyrics later by one configured step."""
-        self._nudge_offset(-TRACK_OFFSET_STEP_MS)
+    def nudge_later(self, step_ms: int = TRACK_OFFSET_STEP_MS) -> None:
+        """Delay this track's lyrics by ``step_ms`` milliseconds."""
+        self._nudge_offset(-self._validated_step_ms(step_ms))
 
     def show_offset_feedback(self, offset_ms: int) -> None:
         """Show the applied offset briefly without changing the canonical frame."""
-        self._feedback.setText(
-            self._translator.text("overlay.offset.value").format(offset=offset_ms)
-        )
+        self._feedback.setText(self._format_offset_feedback(offset_ms))
         self._feedback.setVisible(True)
         self._feedback_timer.start(1200)
 
     def reset(self) -> None:
         """Render the canonical empty frame."""
         self.on_frame(EMPTY_FRAME)
+
+    def _format_offset_feedback(self, offset_ms: int) -> str:
+        """Format a lyrics-centric directional feedback label without bare signs."""
+        if offset_ms == 0:
+            return self._translator.text("overlay.offset.zero")
+        magnitude = abs(offset_ms)
+        if magnitude < 1000:
+            amount = self._translator.text("overlay.offset.ms").format(value=magnitude)
+        else:
+            seconds = (
+                f"{magnitude / 1000:.1f}"
+                if magnitude % 100 == 0
+                else f"{magnitude / 1000:.3f}".rstrip("0")
+            )
+            amount = self._translator.text("overlay.offset.s").format(value=seconds)
+        key = "overlay.offset.ahead" if offset_ms > 0 else "overlay.offset.behind"
+        return self._translator.text(key).format(amount=amount)
+
+    @staticmethod
+    def _validated_step_ms(step_ms: int) -> int:
+        """Reject non-positive or non-integer step sizes at the content boundary."""
+        if isinstance(step_ms, bool) or not isinstance(step_ms, int) or step_ms <= 0:
+            raise ValueError("offset step must be a positive integer number of milliseconds")
+        return step_ms
 
     def _nudge_offset(self, delta_ms: int) -> None:
         key = self._track_key

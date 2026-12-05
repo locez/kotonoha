@@ -516,16 +516,17 @@ def test_offset_buttons_shift_sweep_and_hide_with_lock(qapp):
     assert changes[-1].key == key
     assert changes[-1].offset_ms == 100
     assert overlay._current.text == "line"
-    assert overlay._feedback.text() == "Sync offset: +100 ms"
+    assert overlay._feedback.text() == "Lyrics: 100 ms ahead"
     assert overlay._feedback.isHidden() is False
-    assert overlay._later_btn.toolTip() == "Move lyrics later by 100 ms"
-    assert overlay._earlier_btn.toolTip() == "Move lyrics earlier by 100 ms"
+    assert overlay._later_btn.toolTip() == "Delay lyrics by 100 ms"
+    assert overlay._earlier_btn.toolTip() == "Advance lyrics by 100 ms"
     overlay._later_btn.click()
     assert changes[-1].offset_ms == 0
+    assert overlay._feedback.text() == "Lyrics: 0 ms"
     overlay._later_btn.click()
     assert changes[-1].offset_ms == -100
     assert overlay._current.text == "line"
-    assert overlay._feedback.text() == "Sync offset: -100 ms"
+    assert overlay._feedback.text() == "Lyrics: 100 ms behind"
     overlay.set_passthrough(True)
     assert overlay._earlier_btn.isHidden() is True
     assert overlay._later_btn.isHidden() is True
@@ -577,10 +578,36 @@ def test_offset_feedback_preserves_paused_current_line_and_progress(qapp):
     assert overlay._current._line is second
     assert overlay._current._line_progress == state.frame.line_progress
     assert overlay._current._word_progress == state.frame.word_progress
-    assert overlay._feedback.text() == "Sync offset: +100 ms"
+    assert overlay._feedback.text() == "Lyrics: 100 ms ahead"
 
     overlay.deleteLater()
     qapp.processEvents()
+
+
+def test_offset_feedback_formats_milliseconds_seconds_and_zero_across_locales(qapp):
+    """Offset feedback switches from ms to s at 1000 ms with explicit direction labels."""
+    en_overlay = LyricsOverlay(LyricsState(), Config(ui_language=UiLanguage.EN), UnavailableController())
+    zh_overlay = LyricsOverlay(LyricsState(), Config(ui_language=UiLanguage.ZH_HANS), UnavailableController())
+    try:
+        cases = (
+            (0, "Lyrics: 0 ms", "歌词：0 毫秒"),
+            (900, "Lyrics: 900 ms ahead", "歌词：提前 900 毫秒"),
+            (-900, "Lyrics: 900 ms behind", "歌词：延后 900 毫秒"),
+            (1000, "Lyrics: 1.0 s ahead", "歌词：提前 1.0 秒"),
+            (-12_500, "Lyrics: 12.5 s behind", "歌词：延后 12.5 秒"),
+            (1_250, "Lyrics: 1.25 s ahead", "歌词：提前 1.25 秒"),
+        )
+        for offset_ms, expected_en, expected_zh in cases:
+            en_overlay._content.show_offset_feedback(offset_ms)
+            zh_overlay._content.show_offset_feedback(offset_ms)
+            assert en_overlay._feedback.text() == expected_en
+            assert zh_overlay._feedback.text() == expected_zh
+    finally:
+        en_overlay.shutdown()
+        en_overlay.deleteLater()
+        zh_overlay.shutdown()
+        zh_overlay.deleteLater()
+        qapp.processEvents()
 
 
 def test_track_without_offset_uses_global_lead(qapp):
